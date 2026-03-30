@@ -4,15 +4,43 @@ export async function POST(request) {
   try {
     const { text } = await request.json();
     
-    // Server-side API KEY (안전한 보관)
-    const apiKey = process.env.GEMINI_API_KEY;
+    let apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
-      return new Response(JSON.stringify({ error: "서버에 API 키 설정이 누락되어 있습니다 (배포 후 규칙 확인 바람)." }), { status: 500, headers: {'Content-Type': 'application/json'} });
+      return new Response(JSON.stringify({ error: "서버에 API 키 설정이 누락되어 있습니다." }), { status: 500, headers: {'Content-Type': 'application/json'} });
     }
-    
+    apiKey = apiKey.trim(); // 공백이나 줄바꿈 실수 원천 차단
+
+    // 1. 원장님의 API Key로 접속 권한이 있는 구글 모델 목록을 전부 스캔합니다.
+    const modelsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
+    const modelsData = await modelsRes.json();
+
+    if (modelsData.error) {
+      return new Response(JSON.stringify({ error: `[구글 API 권한 에러]: ${modelsData.error.message} (구글 클라우드에서 API키를 새로 발급해보세요)` }), { status: 400, headers: {'Content-Type': 'application/json'} });
+    }
+
+    if (!modelsData.models || modelsData.models.length === 0) {
+      return new Response(JSON.stringify({ error: "해당 API 키로 사용할 수 있는 AI 모델이 구글 서버에 없습니다." }), { status: 400, headers: {'Content-Type': 'application/json'} });
+    }
+
+    // 2. 텍스트 생성이 가능한 모델만 추려냅니다.
+    const availableModels = modelsData.models
+      .filter(m => m.supportedGenerationMethods?.includes("generateContent"))
+      .map(m => m.name.replace("models/", ""));
+      
+    if (availableModels.length === 0) {
+      return new Response(JSON.stringify({ error: "이 API 키로는 텍스트 요약 지원 모델에 접근할 수 없습니다." }), { status: 400, headers: {'Content-Type': 'application/json'} });
+    }
+
+    // 3. 가장 빠르고 좋은 모델을 우선순위로 자동 선택합니다 (권한 막히면 다음 모델로 패스!)
+    let selectedModel = availableModels[0];
+    if (availableModels.includes("gemini-1.5-flash")) selectedModel = "gemini-1.5-flash";
+    else if (availableModels.includes("gemini-1.5-pro")) selectedModel = "gemini-1.5-pro";
+    else if (availableModels.includes("gemini-2.0-flash")) selectedModel = "gemini-2.0-flash";
+    else if (availableModels.includes("gemini-pro")) selectedModel = "gemini-pro";
+
+    // 4. 안전하게 확인된 자동 선택 모델로 처리 시작
     const genAI = new GoogleGenerativeAI(apiKey);
-    // Vercel의 구버전 캐싱 충돌을 피하기 위해 1.0 Pro 모델로 안전하게 강제 지정
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+    const model = genAI.getGenerativeModel({ model: selectedModel });
     
     const prompt = `
 당신은 한의원 진료 상담 내용을 듣고 핵심만 요약하는 한의원 실장입니다.
